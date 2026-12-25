@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { BookMarked, Search, Trash2 } from 'lucide-react';
-import { byId } from '../data/emotions';
+import { BookMarked, Lock, Pencil, Search, Trash2 } from 'lucide-react';
+import { INTENSITY, getEmotionMeta } from '../data/emotions';
 import Support from './Support';
 
 const tally = (list, key) =>
@@ -20,26 +20,72 @@ const when = (t) =>
     minute: '2-digit',
   });
 
-export default function Journal({ log, loading, error, remove, clear, goCheckIn }) {
+export default function Journal({
+  user,
+  log,
+  loading,
+  error,
+  save,
+  remove,
+  clear,
+  goCheckIn,
+  onRequireAuth,
+}) {
   const [confirm, setConfirm] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [actionError, setActionError] = useState('');
   const [filterEid, setFilterEid] = useState('all');
   const [query, setQuery] = useState('');
 
+  // Inline edit state
+  const [editingId, setEditingId] = useState(null);
+  const [editLevel, setEditLevel] = useState(3);
+  const [editNote, setEditNote] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // Strict frontend ownership filter
+  const ownedLog = useMemo(() => {
+    if (!user?.uid) return [];
+    return log.filter((x) => !x.userId || x.userId === user.uid);
+  }, [log, user?.uid]);
+
   const filteredLog = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return log.filter((x) => {
+    return ownedLog.filter((x) => {
       if (filterEid !== 'all' && x.eid !== filterEid) return false;
       if (!q) return true;
-      const emotionName = byId(x.eid)?.name.toLowerCase() || '';
+      const emotionName = getEmotionMeta(x.eid)?.name.toLowerCase() || '';
       return (
         x.fname.toLowerCase().includes(q) ||
         emotionName.includes(q) ||
         (x.note && x.note.toLowerCase().includes(q))
       );
     });
-  }, [log, filterEid, query]);
+  }, [ownedLog, filterEid, query]);
+
+  // Defense-in-depth auth guard
+  if (!user || !user.uid) {
+    return (
+      <section className="card empty">
+        <span
+          className="quick-icon"
+          style={{ margin: '0 auto 0.85rem', width: 48, height: 48, borderRadius: 16 }}
+        >
+          <Lock size={22} aria-hidden="true" />
+        </span>
+        <h2>Private Journal Locked</h2>
+        <p className="muted">
+          Access denied. Please log in with your personal account to read, create, edit, or delete
+          your private journal entries.
+        </p>
+        {onRequireAuth && (
+          <button type="button" className="btn" onClick={onRequireAuth}>
+            Go to Login
+          </button>
+        )}
+      </section>
+    );
+  }
 
   if (loading) {
     return (
@@ -83,7 +129,7 @@ export default function Journal({ log, loading, error, remove, clear, goCheckIn 
     );
   }
 
-  if (!log.length) {
+  if (!ownedLog.length) {
     return (
       <section className="card empty">
         <span
@@ -95,7 +141,7 @@ export default function Journal({ log, loading, error, remove, clear, goCheckIn 
         <h2>Your journal is ready</h2>
         <p className="muted">
           Each check-in you make appears here with its time, feeling and intensity, plus a summary
-          of what comes up most.
+          of what comes up most. Only your account can read or edit these entries.
         </p>
         <button type="button" className="btn" onClick={goCheckIn}>
           Make your first check-in
@@ -104,10 +150,21 @@ export default function Journal({ log, loading, error, remove, clear, goCheckIn 
     );
   }
 
-  const cores = tally(log, 'eid');
-  const words = tally(log, 'fname');
-  const top = cores.filter((c) => c[1] === cores[0][1]).map((c) => byId(c[0])?.name || c[0]);
-  const avg = (log.reduce((s, x) => s + x.level, 0) / log.length).toFixed(1);
+  const cores = tally(ownedLog, 'eid');
+  const words = tally(ownedLog, 'fname');
+  const top = cores
+    .filter((c) => c[1] === cores[0][1])
+    .map((c) => getEmotionMeta(c[0])?.name || c[0]);
+  const avg = (ownedLog.reduce((s, x) => s + x.level, 0) / ownedLog.length).toFixed(1);
+
+  const verifyEntryOwnership = (entry) => {
+    if (!user?.uid) {
+      throw new Error('Authentication required.');
+    }
+    if (entry.userId && entry.userId !== user.uid) {
+      throw new Error('You do not have permission to modify this entry.');
+    }
+  };
 
   const handleClear = async () => {
     setActionError('');
@@ -122,12 +179,45 @@ export default function Journal({ log, loading, error, remove, clear, goCheckIn 
     }
   };
 
-  const handleDelete = async (id) => {
+  const handleDelete = async (entry) => {
     setActionError('');
     try {
-      await remove(id);
+      verifyEntryOwnership(entry);
+      await remove(entry.id);
+      if (editingId === entry.id) setEditingId(null);
     } catch (err) {
       setActionError(err?.message || 'Could not delete this check-in. Please try again.');
+    }
+  };
+
+  const startEditing = (entry) => {
+    setActionError('');
+    try {
+      verifyEntryOwnership(entry);
+      setEditingId(entry.id);
+      setEditLevel(entry.level);
+      setEditNote(entry.note || '');
+    } catch (err) {
+      setActionError(err?.message);
+    }
+  };
+
+  const handleSaveEdit = async (entry) => {
+    setActionError('');
+    setSavingEdit(true);
+    try {
+      verifyEntryOwnership(entry);
+      await save({
+        ...entry,
+        userId: user.uid,
+        level: editLevel,
+        note: editNote.trim(),
+      });
+      setEditingId(null);
+    } catch (err) {
+      setActionError(err?.message || 'Could not update this check-in. Please try again.');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -137,7 +227,8 @@ export default function Journal({ log, loading, error, remove, clear, goCheckIn 
         <div>
           <h2>Private Journal</h2>
           <p className="muted">
-            {log.length} check-in{log.length > 1 ? 's' : ''} saved · Average intensity {avg} of 5
+            {ownedLog.length} check-in{ownedLog.length > 1 ? 's' : ''} saved · Average intensity{' '}
+            {avg} of 5
           </p>
         </div>
         <button type="button" className="btn sm" onClick={goCheckIn}>
@@ -156,7 +247,7 @@ export default function Journal({ log, loading, error, remove, clear, goCheckIn 
             </h3>
             <div className="counts">
               {cores.map(([id, n]) => {
-                const emotion = byId(id);
+                const emotion = getEmotionMeta(id);
                 if (!emotion) return null;
                 return (
                   <div key={id} className={`count ${emotion.tone}`}>
@@ -191,7 +282,7 @@ export default function Journal({ log, loading, error, remove, clear, goCheckIn 
               {confirm ? (
                 <div className="stack-sm" style={{ width: '100%' }}>
                   <span style={{ fontWeight: 700, fontSize: '0.92rem' }}>
-                    Delete all {log.length} check-ins permanently?
+                    Delete all {ownedLog.length} check-ins permanently?
                   </span>
                   <div className="row">
                     <button
@@ -215,7 +306,8 @@ export default function Journal({ log, loading, error, remove, clear, goCheckIn 
               ) : (
                 <>
                   <span className="muted" style={{ fontSize: '0.84rem' }}>
-                    Only visible when signed in as you
+                    <Lock size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} />
+                    Private to your account
                   </span>
                   <button
                     type="button"
@@ -259,10 +351,10 @@ export default function Journal({ log, loading, error, remove, clear, goCheckIn 
                 aria-pressed={filterEid === 'all'}
                 onClick={() => setFilterEid('all')}
               >
-                All ({log.length})
+                All ({ownedLog.length})
               </button>
               {cores.map(([id, n]) => {
-                const emotion = byId(id);
+                const emotion = getEmotionMeta(id);
                 if (!emotion) return null;
                 return (
                   <button
@@ -299,21 +391,37 @@ export default function Journal({ log, loading, error, remove, clear, goCheckIn 
           ) : (
             <ul className="entries">
               {filteredLog.map((x) => {
-                const emotion = byId(x.eid);
+                const emotion = getEmotionMeta(x.eid);
                 if (!emotion) return null;
+                const isEditing = editingId === x.id;
+
                 return (
                   <li key={x.id} className={`card entry ${emotion.tone}`}>
                     <div className="ehead">
                       <time dateTime={new Date(x.at).toISOString()}>{when(x.at)}</time>
-                      <button
-                        type="button"
-                        className="link"
-                        onClick={() => handleDelete(x.id)}
-                        aria-label={`Delete ${x.fname} check-in`}
-                      >
-                        Delete
-                      </button>
+                      <div className="row" style={{ gap: '0.5rem' }}>
+                        {!isEditing && (
+                          <button
+                            type="button"
+                            className="link"
+                            onClick={() => startEditing(x)}
+                            aria-label={`Edit ${x.fname} check-in`}
+                          >
+                            <Pencil size={12} style={{ verticalAlign: '-1px', marginRight: 3 }} />
+                            Edit
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="link"
+                          onClick={() => handleDelete(x)}
+                          aria-label={`Delete ${x.fname} check-in`}
+                        >
+                          Delete
+                        </button>
+                      </div>
                     </div>
+
                     <div className="tags">
                       <span className="tag core">{emotion.name}</span>
                       <span className="tag">{x.fname}</span>
@@ -328,7 +436,65 @@ export default function Journal({ log, loading, error, remove, clear, goCheckIn 
                         <em>{x.level}/5</em>
                       </span>
                     </div>
-                    {x.note && <p className="note">{x.note}</p>}
+
+                    {isEditing ? (
+                      <div className="stack-sm rise" style={{ marginTop: '0.75rem' }}>
+                        <fieldset>
+                          <legend style={{ fontSize: '0.88rem' }}>
+                            Intensity:{' '}
+                            <span className="muted" style={{ fontWeight: 400 }}>
+                              {editLevel} of 5 — {INTENSITY[editLevel - 1]?.toLowerCase()}
+                            </span>
+                          </legend>
+                          <div className="levels">
+                            {[1, 2, 3, 4, 5].map((n) => (
+                              <button
+                                key={n}
+                                type="button"
+                                aria-pressed={editLevel === n}
+                                onClick={() => setEditLevel(n)}
+                              >
+                                {n}
+                              </button>
+                            ))}
+                          </div>
+                        </fieldset>
+
+                        <div>
+                          <label htmlFor={`edit-note-${x.id}`} style={{ fontSize: '0.88rem' }}>
+                            Note
+                          </label>
+                          <textarea
+                            id={`edit-note-${x.id}`}
+                            rows="2"
+                            maxLength={400}
+                            value={editNote}
+                            onChange={(e) => setEditNote(e.target.value)}
+                          />
+                        </div>
+
+                        <div className="row">
+                          <button
+                            type="button"
+                            className="btn sm"
+                            disabled={savingEdit}
+                            onClick={() => handleSaveEdit(x)}
+                          >
+                            {savingEdit ? 'Saving...' : 'Save changes'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn ghost sm"
+                            disabled={savingEdit}
+                            onClick={() => setEditingId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      x.note && <p className="note">{x.note}</p>
+                    )}
                   </li>
                 );
               })}

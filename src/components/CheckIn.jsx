@@ -1,5 +1,11 @@
-import React, { useRef, useState } from 'react';
-import { ArrowRight, CheckCircle2, Compass, HeartHandshake, Pencil } from 'lucide-react';
+import React, { memo, useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  CheckCircle2,
+  Compass,
+  HeartHandshake,
+  Loader2,
+} from 'lucide-react';
 import { EMOTIONS, INTENSITY, RISK, byId } from '../data/emotions';
 import Glyph from './Glyph';
 import Exercise from './Exercise';
@@ -14,10 +20,22 @@ export const BLANK_DRAFT = {
   savedId: null,
 };
 
-export default function CheckIn({ draft, setDraft, save, goJournal, goWheel }) {
+function generateCheckInId() {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+const CheckIn = memo(function CheckIn({ draft, setDraft, save, goJournal, goWheel }) {
   const { eid, fname, level, note, shown, savedId } = draft;
-  const [saving, setSaving] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isSaved, setIsSaved] = useState(false);
   const [saveError, setSaveError] = useState('');
+
+  const resetTimerRef = useRef(null);
+  const isSavingRef = useRef(false);
+  const mountedRef = useRef(true);
+  // Keeps the same document ID across retries so duplicates are never created
+  const pendingIdRef = useRef(null);
+  const hadFailedAttemptRef = useRef(false);
 
   const emotion = eid && byId(eid);
   const feeling = emotion && emotion.feelings.find((f) => f.n === fname);
@@ -25,6 +43,21 @@ export default function CheckIn({ draft, setDraft, save, goJournal, goWheel }) {
   const set = (p) => setDraft((d) => ({ ...d, ...p }));
   const detail = useRef(null);
   const result = useRef(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+    };
+  }, []);
+
+  const clearResetTimer = () => {
+    if (resetTimerRef.current) {
+      clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+    }
+  };
 
   const scroll = (ref) =>
     setTimeout(() => {
@@ -38,19 +71,61 @@ export default function CheckIn({ draft, setDraft, save, goJournal, goWheel }) {
 
   const risky = RISK.test(note);
 
-  const reflect = async () => {
+  const handleSaveCheckIn = async () => {
+    if (!level || isSavingRef.current || isSaving) return;
+
+    clearResetTimer();
+    isSavingRef.current = true;
+    setIsSaving(true);
+    setIsSaved(false);
     setSaveError('');
-    setSaving(true);
-    const id =
-      savedId || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+    if (!savedId && !pendingIdRef.current) {
+      pendingIdRef.current = generateCheckInId();
+    }
+    const id = savedId || pendingIdRef.current;
+    const isRetry = !savedId && hadFailedAttemptRef.current;
+
     try {
-      await save({ id, at: Date.now(), eid, fname, level, note: note.trim() });
+      await save({
+        id,
+        at: Date.now(),
+        eid,
+        fname,
+        level,
+        note: note.trim(),
+        isRetry,
+      });
+
+      if (!mountedRef.current) return;
+
+      hadFailedAttemptRef.current = false;
+      pendingIdRef.current = id;
       set({ shown: true, savedId: id });
-      scroll(result);
-    } catch (err) {
-      setSaveError(err?.message || 'Could not save this check-in. Please try again.');
+      setIsSaving(false);
+      setIsSaved(true);
+
+      try {
+        scroll(result);
+      } catch {
+        // Non-save scroll issues must not affect save confirmation
+      }
+
+      resetTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) {
+          setIsSaved(false);
+        }
+      }, 2000);
+    } catch {
+      if (!mountedRef.current) return;
+      hadFailedAttemptRef.current = true;
+      setIsSaved(false);
+      setSaveError('Failed to save. Try again.');
     } finally {
-      setSaving(false);
+      isSavingRef.current = false;
+      if (mountedRef.current) {
+        setIsSaving(false);
+      }
     }
   };
 
@@ -80,7 +155,13 @@ export default function CheckIn({ draft, setDraft, save, goJournal, goWheel }) {
                   className={`emotion ${e.tone}`}
                   aria-pressed={eid === e.id}
                   onClick={() => {
-                    if (e.id !== eid) setDraft({ ...BLANK_DRAFT, eid: e.id });
+                    clearResetTimer();
+                    if (e.id !== eid) {
+                      pendingIdRef.current = null;
+                      hadFailedAttemptRef.current = false;
+                      setDraft({ ...BLANK_DRAFT, eid: e.id });
+                    }
+                    setIsSaved(false);
                     setSaveError('');
                     scroll(detail);
                   }}
@@ -107,7 +188,11 @@ export default function CheckIn({ draft, setDraft, save, goJournal, goWheel }) {
                     className="feeling"
                     aria-pressed={fname === f.n}
                     onClick={() => {
+                      clearResetTimer();
+                      pendingIdRef.current = null;
+                      hadFailedAttemptRef.current = false;
                       set({ fname: f.n, shown: false, savedId: null });
+                      setIsSaved(false);
                       setSaveError('');
                       scroll(result);
                     }}
@@ -121,8 +206,8 @@ export default function CheckIn({ draft, setDraft, save, goJournal, goWheel }) {
           )}
         </div>
 
-        {/* Right Column: Intensity + Note OR Gentle Reflection + Exercise */}
-        <div className="checkin-sticky">
+        {/* Right Column: Intensity + Note + Save Check-In, plus Reflection below */}
+        <div className="checkin-sticky stack">
           {!emotion && (
             <section className="card stack-sm">
               <div className="row" style={{ gap: '0.65rem' }}>
@@ -141,7 +226,7 @@ export default function CheckIn({ draft, setDraft, save, goJournal, goWheel }) {
                 <br />
                 2. Narrow it down to a specific feeling word.
                 <br />
-                3. Rate its intensity and receive a tailored reflection prompt and 1-minute
+                3. Rate its intensity and save your check-in for a reflection prompt and 1-minute
                 grounding exercise.
               </p>
               <Support />
@@ -164,8 +249,8 @@ export default function CheckIn({ draft, setDraft, save, goJournal, goWheel }) {
             </section>
           )}
 
-          {emotion && feeling && !shown && (
-            <section ref={result} className={`card rise stack ${emotion.tone}`}>
+          {emotion && feeling && (
+            <section className={`card rise stack ${emotion.tone}`}>
               <div className="row" style={{ justifyContent: 'space-between' }}>
                 <div>
                   <span className="tag core" style={{ display: 'inline-block', marginBottom: '0.3rem' }}>
@@ -173,6 +258,12 @@ export default function CheckIn({ draft, setDraft, save, goJournal, goWheel }) {
                   </span>
                   <h3 style={{ margin: 0 }}>3. Rate &amp; reflect</h3>
                 </div>
+                {shown && (
+                  <span className="saved" style={{ margin: 0 }}>
+                    <CheckCircle2 size={14} aria-hidden="true" />
+                    In your journal
+                  </span>
+                )}
               </div>
 
               <fieldset>
@@ -232,20 +323,51 @@ export default function CheckIn({ draft, setDraft, save, goJournal, goWheel }) {
                 </div>
               )}
 
-              <div className="row">
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={!level || saving}
-                  onClick={reflect}
-                >
-                  {saving ? 'Saving...' : savedId ? 'Update check-in' : 'Get Gentle Reflection'}
-                  {!saving && <ArrowRight size={16} aria-hidden="true" />}
-                </button>
-                {!level && (
-                  <span className="muted" style={{ fontSize: '0.86rem' }}>
-                    Pick an intensity first.
-                  </span>
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <div className="row">
+                  <button
+                    type="button"
+                    className={`btn${isSaved ? ' btn-saved' : ''}`}
+                    disabled={!level || isSaving}
+                    onClick={handleSaveCheckIn}
+                  >
+                    {isSaving ? (
+                      <>
+                        <Loader2 size={16} className="spin" aria-hidden="true" />
+                        Saving...
+                      </>
+                    ) : isSaved ? (
+                      <>
+                        <Check size={16} aria-hidden="true" />
+                        Saved ✓
+                      </>
+                    ) : (
+                      'Save Check-In'
+                    )}
+                  </button>
+                  {!level && (
+                    <span className="muted" style={{ fontSize: '0.86rem' }}>
+                      Pick an intensity first.
+                    </span>
+                  )}
+                </div>
+
+                {shown && (
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => {
+                      clearResetTimer();
+                      pendingIdRef.current = null;
+                      hadFailedAttemptRef.current = false;
+                      setIsSaved(false);
+                      setSaveError('');
+                      setDraft(BLANK_DRAFT);
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                  >
+                    New check-in
+                  </button>
                 )}
               </div>
             </section>
@@ -253,21 +375,6 @@ export default function CheckIn({ draft, setDraft, save, goJournal, goWheel }) {
 
           {shown && feeling && emotion && (
             <section ref={result} className={`card rise reflection ${emotion.tone}`}>
-              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                <span className="saved">
-                  <CheckCircle2 size={14} aria-hidden="true" />
-                  Saved to your journal
-                </span>
-                <button
-                  type="button"
-                  className="link"
-                  onClick={() => set({ shown: false })}
-                >
-                  <Pencil size={13} style={{ verticalAlign: '-2px', marginRight: 4 }} />
-                  Edit note
-                </button>
-              </div>
-
               <h3>You named it: {feeling.n.toLowerCase()}. That is a good first step.</h3>
               {level >= 4 && (
                 <p className="muted" style={{ fontSize: '0.92rem' }}>
@@ -284,16 +391,6 @@ export default function CheckIn({ draft, setDraft, save, goJournal, goWheel }) {
                 <button type="button" className="btn soft" onClick={goJournal}>
                   View journal
                 </button>
-                <button
-                  type="button"
-                  className="btn ghost"
-                  onClick={() => {
-                    setDraft(BLANK_DRAFT);
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                >
-                  New check-in
-                </button>
               </div>
 
               <Support />
@@ -303,4 +400,6 @@ export default function CheckIn({ draft, setDraft, save, goJournal, goWheel }) {
       </div>
     </div>
   );
-}
+});
+
+export default CheckIn;

@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
 import {
+  GoogleAuthProvider,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  signInWithPopup,
+  updateProfile,
 } from 'firebase/auth';
 import { Compass, HeartHandshake, Lock, Moon, Sun } from 'lucide-react';
 import { auth, isFirebaseConfigured } from '../firebase';
@@ -31,13 +34,23 @@ function friendlyAuthError(code) {
       return 'Email/password sign-in is not enabled in Firebase Authentication yet.';
     case 'auth/unauthorized-domain':
       return 'This domain is not authorized in Firebase Authentication yet. Add it under Authentication → Settings → Authorized domains.';
+    case 'auth/popup-closed-by-user':
+      return 'Google sign-in popup was closed before completing. Please try again.';
+    case 'auth/popup-blocked':
+      return 'Sign-in popup was blocked by your browser. Please allow popups for this site and try again.';
     default:
       return 'Something went wrong while signing in. Please try again.';
   }
 }
 
-export default function AuthPage({ theme, onToggleTheme }) {
+export default function AuthPage({
+  theme,
+  onToggleTheme,
+  accessNotice,
+  onProfileUpdated,
+}) {
   const [mode, setMode] = useState('login');
+  const [firstName, setFirstName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -63,6 +76,13 @@ export default function AuthPage({ theme, onToggleTheme }) {
     }
 
     const trimmedEmail = email.trim();
+    const trimmedName = firstName.trim();
+
+    if (mode === 'signup' && !trimmedName) {
+      setError('Please enter your first name.');
+      return;
+    }
+
     if (!trimmedEmail) {
       setError('Please enter your email address.');
       return;
@@ -83,7 +103,14 @@ export default function AuthPage({ theme, onToggleTheme }) {
       if (mode === 'login') {
         await signInWithEmailAndPassword(auth, trimmedEmail, password);
       } else {
-        await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+        const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+        if (trimmedName) {
+          await updateProfile(cred.user, { displayName: trimmedName });
+          await cred.user.reload();
+          if (onProfileUpdated) {
+            onProfileUpdated(auth.currentUser);
+          }
+        }
       }
     } catch (err) {
       setError(friendlyAuthError(err?.code));
@@ -108,6 +135,25 @@ export default function AuthPage({ theme, onToggleTheme }) {
     try {
       await sendPasswordResetEmail(auth, trimmedEmail);
       setNotice('If an account exists for that email, a password reset link has been sent.');
+    } catch (err) {
+      setError(friendlyAuthError(err?.code));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setError('');
+    setNotice('');
+    if (!isFirebaseConfigured || !auth) {
+      setError('Firebase is not configured yet. Add your project keys to the .env file.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      await signInWithPopup(auth, provider);
     } catch (err) {
       setError(friendlyAuthError(err?.code));
     } finally {
@@ -141,10 +187,10 @@ export default function AuthPage({ theme, onToggleTheme }) {
             )}
           </div>
 
-          <h1>Feelings, Named</h1>
+          <h1>Emotional Awareness Learning App</h1>
           <p className="muted" style={{ fontSize: '1.02rem' }}>
-            A quiet, structured space to notice what you feel, understand what it signals, and
-            respond on purpose.
+            A calm, structured space to notice what you feel, understand emotional signals, and
+            practise mindful responses.
           </p>
 
           <ul className="auth-features">
@@ -158,13 +204,13 @@ export default function AuthPage({ theme, onToggleTheme }) {
               <span className="auth-feature-icon" aria-hidden="true">
                 <Compass size={16} />
               </span>
-              <span>Interactive feelings wheel &amp; three short awareness lessons</span>
+              <span>Interactive feelings wheel &amp; awareness lessons with quizzes</span>
             </li>
             <li>
               <span className="auth-feature-icon" aria-hidden="true">
                 <Lock size={16} />
               </span>
-              <span>Private personal journal saved securely to your account</span>
+              <span>Private personal journal protected by your Firebase account</span>
             </li>
           </ul>
         </section>
@@ -191,6 +237,12 @@ export default function AuthPage({ theme, onToggleTheme }) {
               </button>
             </nav>
 
+            {accessNotice && (
+              <div className="auth-notice" role="status" style={{ marginBottom: '1rem' }}>
+                {accessNotice}
+              </div>
+            )}
+
             {!isFirebaseConfigured && (
               <div className="auth-notice" style={{ marginBottom: '1rem' }}>
                 <strong>Setup needed:</strong> Copy <code>.env.example</code> to <code>.env</code>{' '}
@@ -199,6 +251,23 @@ export default function AuthPage({ theme, onToggleTheme }) {
             )}
 
             <form className="auth-form" onSubmit={handleSubmit} noValidate>
+              {mode === 'signup' && (
+                <div className="rise">
+                  <label htmlFor="auth-first-name">First name</label>
+                  <input
+                    id="auth-first-name"
+                    type="text"
+                    className="field-input"
+                    autoComplete="given-name"
+                    placeholder="e.g., Rathina"
+                    maxLength={40}
+                    value={firstName}
+                    onChange={(e) => setFirstName(e.target.value)}
+                    required
+                  />
+                </div>
+              )}
+
               <div>
                 <label htmlFor="auth-email">Email</label>
                 <input
@@ -276,6 +345,37 @@ export default function AuthPage({ theme, onToggleTheme }) {
               </button>
             </form>
 
+            <div className="auth-divider" aria-hidden="true">
+              <span>or</span>
+            </div>
+
+            <button
+              type="button"
+              className="btn ghost auth-google-btn"
+              disabled={busy}
+              onClick={handleGoogleSignIn}
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.89z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.02c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.76-2.11-6.71-4.96H1.29v3.11A12 12 0 0 0 12 24z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.29 14.27A7.2 7.2 0 0 1 4.92 12c0-.79.14-1.56.37-2.27V6.62H1.29A12 12 0 0 0 0 12c0 1.94.46 3.77 1.29 5.38l4-3.11z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.62l4 3.11c.95-2.85 3.59-4.96 6.71-4.96z"
+                />
+              </svg>
+              Continue with Google
+            </button>
+
             <p className="auth-switch muted">
               {mode === 'login' ? (
                 <>
@@ -307,7 +407,10 @@ export default function AuthPage({ theme, onToggleTheme }) {
             </p>
           </div>
 
-          <p className="muted" style={{ textAlign: 'center', fontSize: '0.8rem', marginTop: '0.85rem' }}>
+          <p
+            className="muted"
+            style={{ textAlign: 'center', fontSize: '0.8rem', marginTop: '0.85rem' }}
+          >
             For learning and self-reflection. Not therapy or a medical diagnosis.
           </p>
         </div>

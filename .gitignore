@@ -23,3 +23,10 @@ Thumbs.db
 
 # Vercel
 .vercel
+
+# Python FastAPI backend
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+backend/.env

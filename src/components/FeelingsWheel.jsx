@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { ArrowRight, Compass } from 'lucide-react';
 import { EMOTIONS, byId } from '../data/emotions';
 import Glyph from './Glyph';
@@ -34,6 +34,8 @@ export default function FeelingsWheel({ onCheckInWithFeeling }) {
   const [selectedEid, setSelectedEid] = useState('joy');
   const [selectedFname, setSelectedFname] = useState('Content');
   const [hovered, setHovered] = useState(null);
+  const [focusedSlice, setFocusedSlice] = useState(null);
+  const pointerDownRef = useRef(false);
 
   const activeEid = hovered?.eid || selectedEid;
   const activeFname = hovered?.fname || selectedFname;
@@ -50,6 +52,38 @@ export default function FeelingsWheel({ onCheckInWithFeeling }) {
   const handleSelectFeeling = (eid, fname) => {
     setSelectedEid(eid);
     setSelectedFname(fname);
+  };
+
+  // Compute exact curved geometry for the active & keyboard-focused highlight overlays
+  const activeCoreIndex = EMOTIONS.findIndex((e) => e.id === activeEid);
+  const activeFeelingIndex = emotion.feelings.findIndex((f) => f.n === feeling.n);
+
+  const activeCorePath =
+    activeCoreIndex >= 0
+      ? describeRingSegment(CX, CY, 52, 120, activeCoreIndex * 60, activeCoreIndex * 60 + 60)
+      : null;
+
+  const activeFeelingPath =
+    activeCoreIndex >= 0 && activeFeelingIndex >= 0
+      ? describeRingSegment(
+          CX,
+          CY,
+          122,
+          226,
+          activeCoreIndex * 60 + activeFeelingIndex * 12,
+          activeCoreIndex * 60 + activeFeelingIndex * 12 + 12
+        )
+      : null;
+
+  const handleSliceFocus = (sliceInfo, ev) => {
+    // Only display keyboard focus ring when focused via keyboard (not mouse/touch click)
+    const isKeyboardFocus =
+      !pointerDownRef.current &&
+      (typeof ev.target.matches !== 'function' || ev.target.matches(':focus-visible'));
+    if (isKeyboardFocus) {
+      setFocusedSlice(sliceInfo);
+    }
+    pointerDownRef.current = false;
   };
 
   return (
@@ -82,23 +116,32 @@ export default function FeelingsWheel({ onCheckInWithFeeling }) {
               const coreMid = coreStart + 30;
               const corePos = polar(CX, CY, 86, coreMid);
               const isCoreActive = activeEid === e.id;
+              const corePathD = describeRingSegment(CX, CY, 52, 120, coreStart, coreEnd);
 
               return (
                 <g key={e.id} className={e.tone}>
                   {/* Inner core wedge */}
                   <path
-                    d={describeRingSegment(CX, CY, 52, 120, coreStart, coreEnd)}
+                    d={corePathD}
                     className={`wheel-slice${isCoreActive ? ' active' : ''}`}
                     fill={
                       isCoreActive
-                        ? 'color-mix(in srgb, var(--tone) 34%, var(--card))'
-                        : 'color-mix(in srgb, var(--tone) 20%, var(--card))'
+                        ? 'color-mix(in srgb, var(--tone) 32%, var(--card))'
+                        : 'color-mix(in srgb, var(--tone) 17%, var(--card))'
                     }
+                    onPointerDown={() => {
+                      pointerDownRef.current = true;
+                    }}
                     onMouseEnter={() => setHovered({ eid: e.id, fname: e.feelings[0].n })}
                     onMouseLeave={() => setHovered(null)}
+                    onFocus={(ev) =>
+                      handleSliceFocus({ d: corePathD, tone: e.tone }, ev)
+                    }
+                    onBlur={() => setFocusedSlice(null)}
                     onClick={() => handleSelectCore(e)}
                     role="button"
                     tabIndex={0}
+                    aria-pressed={selectedEid === e.id}
                     aria-label={`${e.name}: ${e.blurb}`}
                     onKeyDown={(ev) => {
                       if (ev.key === 'Enter' || ev.key === ' ') {
@@ -129,24 +172,33 @@ export default function FeelingsWheel({ onCheckInWithFeeling }) {
                     const isFeelingActive = activeEid === e.id && activeFname === f.n;
                     const shortLabel =
                       f.n === 'Disappointed in myself' ? 'Self-regret' : f.n;
+                    const segPathD = describeRingSegment(CX, CY, 122, 226, segStart, segEnd);
 
                     return (
                       <g key={f.n}>
                         <path
-                          d={describeRingSegment(CX, CY, 122, 226, segStart, segEnd)}
+                          d={segPathD}
                           className={`wheel-slice${isFeelingActive ? ' active' : ''}`}
                           fill={
                             isFeelingActive
-                              ? 'color-mix(in srgb, var(--tone) 42%, var(--card))'
+                              ? 'color-mix(in srgb, var(--tone) 36%, var(--card))'
                               : isCoreActive
                                 ? 'color-mix(in srgb, var(--tone) 22%, var(--card))'
                                 : 'color-mix(in srgb, var(--tone) 12%, var(--card))'
                           }
+                          onPointerDown={() => {
+                            pointerDownRef.current = true;
+                          }}
                           onMouseEnter={() => setHovered({ eid: e.id, fname: f.n })}
                           onMouseLeave={() => setHovered(null)}
+                          onFocus={(ev) =>
+                            handleSliceFocus({ d: segPathD, tone: e.tone }, ev)
+                          }
+                          onBlur={() => setFocusedSlice(null)}
                           onClick={() => handleSelectFeeling(e.id, f.n)}
                           role="button"
                           tabIndex={0}
+                          aria-pressed={selectedEid === e.id && selectedFname === f.n}
                           aria-label={`${e.name} — ${f.n}: ${f.d}`}
                           onKeyDown={(ev) => {
                             if (ev.key === 'Enter' || ev.key === ' ') {
@@ -172,6 +224,23 @@ export default function FeelingsWheel({ onCheckInWithFeeling }) {
                 </g>
               );
             })}
+
+            {/* Smooth curved highlight rings rendered above slices (never rectangular) */}
+            <g className={emotion.tone} style={{ pointerEvents: 'none' }} aria-hidden="true">
+              {activeCorePath && (
+                <path d={activeCorePath} className="wheel-active-ring core" />
+              )}
+              {activeFeelingPath && (
+                <path d={activeFeelingPath} className="wheel-active-ring feeling" />
+              )}
+            </g>
+
+            {/* Curved keyboard-only focus indicator following exact segment arc */}
+            {focusedSlice && (
+              <g className={focusedSlice.tone} style={{ pointerEvents: 'none' }} aria-hidden="true">
+                <path d={focusedSlice.d} className="wheel-focus-ring" />
+              </g>
+            )}
 
             {/* Center hub */}
             <circle
@@ -243,7 +312,11 @@ export default function FeelingsWheel({ onCheckInWithFeeling }) {
         </section>
 
         {/* Right Panel: Selected Emotion & Feeling Detail */}
-        <section className={`card stack ${emotion.tone}`} aria-live="polite">
+        <section
+          key={`${emotion.id}-${feeling.n}`}
+          className={`card stack fade ${emotion.tone}`}
+          aria-live="polite"
+        >
           <div className="row" style={{ gap: '0.85rem' }}>
             <div
               style={{

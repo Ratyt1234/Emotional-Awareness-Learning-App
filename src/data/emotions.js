@@ -448,7 +448,7 @@ export const WELLNESS_QUOTES = [
   },
   {
     text: 'Naming an emotion does not make it disappear — it turns a storm into weather you can observe.',
-    author: 'Feelings, Named',
+    author: 'Emotional Awareness Learning App',
   },
   {
     text: 'Feelings are visitors. Let them arrive, deliver their message, and move along in their own time.',
@@ -472,4 +472,16 @@ export const WELLNESS_QUOTES = [
   },
 ];
 
+export const NEUTRAL_META = {
+  id: 'neutral',
+  name: 'Neutral',
+  tone: 'neutral',
+  blurb: 'Calm, steady, or matter-of-fact',
+  about:
+    'A neutral or steady state can be a quiet baseline. Noticing calm moments builds awareness you can draw on later.',
+};
+
 export const byId = (id) => EMOTIONS.find((e) => e.id === id);
+
+export const getEmotionMeta = (id) =>
+  byId(id) || (id === 'neutral' ? NEUTRAL_META : null);

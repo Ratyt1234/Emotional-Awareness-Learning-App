@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
   BookMarked,
@@ -12,6 +12,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { auth, isFirebaseConfigured } from './firebase';
+import { getFirstName } from './utils/userName';
 import AuthPage from './components/AuthPage';
 import Dashboard from './components/Dashboard';
 import CheckIn, { BLANK_DRAFT } from './components/CheckIn';
@@ -19,12 +20,16 @@ import FeelingsWheel from './components/FeelingsWheel';
 import Learn from './components/Learn';
 import Journal from './components/Journal';
 import {
+  clearCachedUserState,
   clearJournal,
   deleteCheckIn,
   markLessonDone,
+  readCachedUserState,
   saveCheckIn,
+  saveQuizResult,
   subscribeJournal,
   subscribeLessons,
+  subscribeQuizResults,
 } from './services/journalService';
 
 const NAV_ITEMS = [
@@ -42,18 +47,19 @@ const fromHash = () => {
 
 function getInitialTheme() {
   try {
-    const saved = localStorage.getItem('fn-theme');
+    const saved = localStorage.getItem('eala-theme');
     if (saved === 'light' || saved === 'dark') return saved;
   } catch {
     // ignore storage errors
   }
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  return 'light';
 }
 
 export default function App() {
   const [user, setUser] = useState(null);
   const [authReady, setAuthReady] = useState(!isFirebaseConfigured);
   const [theme, setTheme] = useState(getInitialTheme);
+  const [accessNotice, setAccessNotice] = useState('');
 
   const [tab, setTab] = useState(fromHash);
   const [log, setLog] = useState([]);
@@ -61,11 +67,16 @@ export default function App() {
   const [journalError, setJournalError] = useState('');
   const [draft, setDraft] = useState(BLANK_DRAFT);
   const [done, setDone] = useState({});
+  const [quizResults, setQuizResults] = useState({});
+  const [selectedLessonId, setSelectedLessonId] = useState('l1');
+  const [syncEpoch, setSyncEpoch] = useState(0);
+  const logRef = useRef(log);
+  logRef.current = log;
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     try {
-      localStorage.setItem('fn-theme', theme);
+      localStorage.setItem('eala-theme', theme);
     } catch {
       // ignore storage errors
     }
@@ -79,28 +90,49 @@ export default function App() {
       return undefined;
     }
     const unsub = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
+      setUser(nextUser ? { ...nextUser, uid: nextUser.uid, email: nextUser.email, displayName: nextUser.displayName } : null);
       setAuthReady(true);
-      if (!nextUser) {
+      if (nextUser) {
+        setAccessNotice('');
+      } else {
         setLog([]);
         setDraft(BLANK_DRAFT);
         setDone({});
+        setQuizResults({});
         setJournalError('');
         setJournalLoading(false);
+
+        const hash = window.location.hash.slice(1);
+        if (hash === 'journal') {
+          setAccessNotice('Please log in to view your private journal.');
+        } else if (hash && hash !== 'dashboard') {
+          setAccessNotice('Please log in to continue to your account.');
+        }
       }
     });
     return () => unsub();
   }, []);
 
   useEffect(() => {
-    if (!user) return undefined;
-    setJournalLoading(true);
+    if (!user?.uid) return undefined;
+
+    const cached = readCachedUserState(user.uid);
+    if (cached.lessons) setDone(cached.lessons);
+    if (cached.quizzes) setQuizResults(cached.quizzes);
+
+    if (cached.checkins !== null) {
+      setLog(cached.checkins);
+      setJournalLoading(false);
+    } else {
+      setJournalLoading(true);
+    }
     setJournalError('');
 
     const unsubJournal = subscribeJournal(
       user.uid,
       (entries) => {
         setLog(entries);
+        setJournalError('');
         setJournalLoading(false);
       },
       (err) => {
@@ -113,19 +145,30 @@ export default function App() {
       setDone(lessonState);
     });
 
+    const unsubQuizzes = subscribeQuizResults(user.uid, (resultsMap) => {
+      setQuizResults(resultsMap);
+    });
+
     return () => {
       unsubJournal();
       unsubLessons();
+      unsubQuizzes();
     };
-  }, [user]);
+  }, [user?.uid, syncEpoch]);
 
   useEffect(() => {
-    const f = () => setTab(fromHash());
+    const f = () => {
+      const next = fromHash();
+      if (!auth?.currentUser && next === 'journal') {
+        setAccessNotice('Please log in to view your private journal.');
+      }
+      setTab(next);
+    };
     window.addEventListener('hashchange', f);
     return () => window.removeEventListener('hashchange', f);
   }, []);
 
-  const go = (t) => {
+  const go = useCallback((t) => {
     setTab(t);
     try {
       window.history.replaceState(null, '', `#${t}`);
@@ -133,52 +176,102 @@ export default function App() {
       // ignore history errors
     }
     window.scrollTo(0, 0);
-  };
+  }, []);
 
-  const handleSave = async (entry) => {
-    if (!user) return;
-    const existing = log.find((x) => x.id === entry.id);
-    await saveCheckIn(user.uid, entry, existing ? existing.at : undefined);
-  };
+  const handleSave = useCallback(
+    async (entry) => {
+      if (!user?.uid) throw new Error('Please log in to save entries.');
+      const existing = logRef.current.find((x) => x.id === entry.id);
+      return await saveCheckIn(user.uid, entry, existing ? existing.at : undefined);
+    },
+    [user?.uid]
+  );
 
-  const handleRemove = async (id) => {
-    if (!user) return;
-    await deleteCheckIn(user.uid, id);
-    setDraft((d) => (d.savedId === id ? { ...d, savedId: null, shown: false } : d));
-  };
+  const handleRemove = useCallback(
+    async (id) => {
+      if (!user?.uid) throw new Error('Please log in to delete entries.');
+      await deleteCheckIn(user.uid, id);
+      setDraft((d) => (d.savedId === id ? { ...d, savedId: null, shown: false } : d));
+    },
+    [user?.uid]
+  );
 
-  const handleClear = async () => {
-    if (!user) return;
+  const handleClear = useCallback(async () => {
+    if (!user?.uid) throw new Error('Please log in to clear your journal.');
     await clearJournal(user.uid);
     setDraft(BLANK_DRAFT);
-  };
+  }, [user?.uid]);
 
-  const handleMarkLessonDone = async (lessonId) => {
-    setDone((d) => ({ ...d, [lessonId]: true }));
-    if (user) {
-      try {
-        await markLessonDone(user.uid, lessonId);
-      } catch {
-        // local state already updated
+  const handleCompleteQuiz = useCallback(
+    async (lessonId, resultPayload) => {
+      if (!user?.uid) throw new Error('Please log in to save quiz progress.');
+      const saved = await saveQuizResult(
+        user.uid,
+        lessonId,
+        resultPayload,
+        quizResults[lessonId]
+      );
+      setQuizResults((prev) => ({ ...prev, [lessonId]: saved }));
+
+      if (resultPayload.passed && !done[lessonId]) {
+        setDone((d) => ({ ...d, [lessonId]: true }));
+        await markLessonDone(user.uid, lessonId, Boolean(done[lessonId]));
       }
-    }
-  };
+    },
+    [user?.uid, quizResults, done]
+  );
 
-  const handleQuickEmotion = (eid) => {
-    setDraft({ ...BLANK_DRAFT, eid });
-    go('check-in');
-  };
+  const handleQuickEmotion = useCallback(
+    (eid) => {
+      setDraft({ ...BLANK_DRAFT, eid });
+      go('check-in');
+    },
+    [go]
+  );
 
-  const handleCheckInWithFeeling = (eid, fname) => {
-    setDraft({ ...BLANK_DRAFT, eid, fname });
-    go('check-in');
-  };
+  const handleCheckInWithFeeling = useCallback(
+    (eid, fname) => {
+      setDraft({ ...BLANK_DRAFT, eid, fname });
+      go('check-in');
+    },
+    [go]
+  );
 
-  const handleLogout = async () => {
+  const handleOpenLesson = useCallback(
+    (lessonId) => {
+      setSelectedLessonId(lessonId);
+      go('learn');
+    },
+    [go]
+  );
+
+  const handleOpenCheckInWithNote = useCallback(
+    (eid, noteText) => {
+      setDraft({ ...BLANK_DRAFT, eid, note: (noteText || '').slice(0, 400) });
+      go('check-in');
+    },
+    [go]
+  );
+
+  const handleRetryJournal = useCallback(() => {
+    setSyncEpoch((n) => n + 1);
+  }, []);
+
+  const handleProfileUpdated = useCallback((updatedUser) => {
+    if (!updatedUser) return;
+    setUser({
+      uid: updatedUser.uid,
+      email: updatedUser.email,
+      displayName: updatedUser.displayName,
+    });
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    if (user?.uid) clearCachedUserState(user.uid);
     if (!auth) return;
     await signOut(auth);
     go('dashboard');
-  };
+  }, [user?.uid, go]);
 
   if (!authReady) {
     return (
@@ -189,7 +282,7 @@ export default function App() {
               <Leaf size={18} aria-hidden="true" />
             </div>
             <p className="muted" style={{ margin: 0 }}>
-              Opening Feelings, Named...
+              Opening Emotional Awareness Learning App...
             </p>
           </div>
         </div>
@@ -198,10 +291,18 @@ export default function App() {
   }
 
   if (!user) {
-    return <AuthPage theme={theme} onToggleTheme={toggleTheme} />;
+    return (
+      <AuthPage
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        accessNotice={accessNotice}
+        onProfileUpdated={handleProfileUpdated}
+      />
+    );
   }
 
-  const userInitial = (user.email || 'U').charAt(0).toUpperCase();
+  const displayFirstName = getFirstName(user) || 'Account';
+  const userInitial = displayFirstName.charAt(0).toUpperCase();
 
   return (
     <div className="app-shell">
@@ -213,9 +314,9 @@ export default function App() {
               <span className="brand-mark" aria-hidden="true">
                 <Leaf size={18} />
               </span>
-              <div style={{ minWidth: 0 }}>
-                <span className="brand-name">Feelings, Named</span>
-                <span className="brand-sub">Emotional awareness</span>
+              <div className="brand-text">
+                <span className="brand-name">Emotional Awareness Learning App</span>
+                <span className="brand-sub">Mindful check-ins &amp; journal</span>
               </div>
             </div>
           </div>
@@ -248,7 +349,7 @@ export default function App() {
             </span>
             <div className="user-meta">
               <span className="user-email" title={user.email || ''}>
-                {user.email}
+                {displayFirstName}
               </span>
               <span className="user-sub">Private account</span>
             </div>
@@ -284,9 +385,9 @@ export default function App() {
             <span className="brand-mark" aria-hidden="true">
               <Leaf size={17} />
             </span>
-            <div style={{ minWidth: 0 }}>
-              <span className="brand-name">Feelings, Named</span>
-              <span className="brand-sub">{user.email}</span>
+            <div className="brand-text">
+              <span className="brand-name">Emotional Awareness Learning App</span>
+              <span className="brand-sub">{displayFirstName} · Private journal</span>
             </div>
           </div>
 
@@ -345,9 +446,15 @@ export default function App() {
                 user={user}
                 log={log}
                 loading={journalLoading}
+                error={journalError}
                 done={done}
+                quizResults={quizResults}
                 onNavigate={go}
                 onQuickEmotion={handleQuickEmotion}
+                onSaveMood={handleSave}
+                onOpenLesson={handleOpenLesson}
+                onOpenCheckInWithNote={handleOpenCheckInWithNote}
+                onRetry={handleRetryJournal}
               />
             )}
           </div>
@@ -387,7 +494,13 @@ export default function App() {
             hidden={tab !== 'learn'}
             className="fade"
           >
-            <Learn done={done} markDone={handleMarkLessonDone} />
+            <Learn
+              done={done}
+              quizResults={quizResults}
+              onCompleteQuiz={handleCompleteQuiz}
+              selectedLessonId={selectedLessonId}
+              onSelectLesson={setSelectedLessonId}
+            />
           </div>
 
           <div
@@ -398,12 +511,15 @@ export default function App() {
             className="fade"
           >
             <Journal
+              user={user}
               log={log}
               loading={journalLoading}
               error={journalError}
+              save={handleSave}
               remove={handleRemove}
               clear={handleClear}
               goCheckIn={() => go('check-in')}
+              onRequireAuth={handleLogout}
             />
           </div>
 
