@@ -2000,6 +2000,13 @@ label {
   border: 1px solid color-mix(in srgb, var(--sage) 35%, var(--line));
 }
 
+.ai-progress-box {
+  padding: 0.75rem 0.95rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
 .spin {
   animation: spin 0.9s linear infinite;
 }

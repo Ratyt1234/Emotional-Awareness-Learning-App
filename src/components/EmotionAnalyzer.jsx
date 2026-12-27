@@ -3,13 +3,16 @@ import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
+  Cpu,
   HeartHandshake,
   Loader2,
+  RotateCcw,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import { EMOTION_RECOMMENDATIONS } from '../data/emotionRecommendations';
+import { getEmotionRecommendation } from '../data/emotionRecommendations';
 import { INTENSITY } from '../data/emotions';
-import { analyzeEmotionText } from '../services/emotionAiService';
+import { analyzeEmotionText, getActiveDevice } from '../services/emotionAiService';
 
 function suggestIntensity(emotion, confidence) {
   if (emotion === 'neutral') return 2;
@@ -28,6 +31,7 @@ export default function EmotionAnalyzer({
 }) {
   const [text, setText] = useState('');
   const [analyzing, setAnalyzing] = useState(false);
+  const [modelProgress, setModelProgress] = useState(null);
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
 
@@ -36,8 +40,7 @@ export default function EmotionAnalyzer({
   const [savedMood, setSavedMood] = useState(false);
   const [saveError, setSaveError] = useState('');
 
-  const handleAnalyze = async (e) => {
-    e.preventDefault();
+  const runAnalysis = async () => {
     setError('');
     setSaveError('');
     setSavedMood(false);
@@ -50,21 +53,30 @@ export default function EmotionAnalyzer({
 
     setAnalyzing(true);
     try {
-      const data = await analyzeEmotionText(trimmed);
+      const data = await analyzeEmotionText(trimmed, {
+        onProgress: (info) => {
+          setModelProgress(info);
+        },
+      });
       setResult(data);
       setIntensity(suggestIntensity(data.emotion, data.confidence));
     } catch (err) {
-      setError(err?.message || 'Unable to analyze emotions right now.');
+      setError(err?.message || 'Unable to analyze emotions right now. Please try again.');
     } finally {
       setAnalyzing(false);
     }
+  };
+
+  const handleAnalyze = async (e) => {
+    e.preventDefault();
+    await runAnalysis();
   };
 
   const handleSaveToMoodChart = async () => {
     if (!result || !onSaveMood) return;
     setSaveError('');
     setSavingMood(true);
-    const rec = EMOTION_RECOMMENDATIONS[result.emotion] || EMOTION_RECOMMENDATIONS.neutral;
+    const rec = getEmotionRecommendation(result.emotion, result.isUncertain);
 
     try {
       await onSaveMood({
@@ -83,12 +95,13 @@ export default function EmotionAnalyzer({
     }
   };
 
-  const rec = result
-    ? EMOTION_RECOMMENDATIONS[result.emotion] || EMOTION_RECOMMENDATIONS.neutral
-    : null;
+  const rec = result ? getEmotionRecommendation(result.emotion, result.isUncertain) : null;
   const isRecLessonDone = rec
     ? Boolean(done[rec.lessonId] || quizResults[rec.lessonId]?.passed)
     : false;
+  const deviceLabel = (result?.device || getActiveDevice()) === 'webgpu' ? 'WebGPU' : 'WASM';
+  const isDownloadingModel =
+    analyzing && modelProgress && modelProgress.status !== 'ready';
 
   return (
     <section className="card stack" aria-label="AI Emotion Analysis">
@@ -96,13 +109,14 @@ export default function EmotionAnalyzer({
         <div>
           <h2 style={{ marginBottom: '0.15rem' }}>AI Emotion Analysis</h2>
           <p className="muted" style={{ margin: 0, fontSize: '0.9rem' }}>
-            Describe how you feel in your own words to detect emotional tone, view confidence
-            scores, and get personalized learning recommendations.
+            Describe how you feel in your own words. Analysis runs locally in your browser using
+            Hugging Face Transformers.js — private, free, and without sending journal text to a
+            paid API.
           </p>
         </div>
-        <span className="pill-badge">
-          <Sparkles size={14} aria-hidden="true" />
-          7 emotions · AI reflection
+        <span className="pill-badge teal">
+          <Cpu size={14} aria-hidden="true" />
+          7 emotions · Browser AI ({deviceLabel})
         </span>
       </div>
 
@@ -114,21 +128,63 @@ export default function EmotionAnalyzer({
             rows="3"
             maxLength={1000}
             value={text}
-            placeholder="For example: I feel nervous about my presentation tomorrow, though I am also a bit excited to share my work."
+            placeholder="For example: I am very anxious about my exam, or I feel excited about my new project."
             onChange={(e) => {
               setText(e.target.value);
               if (error) setError('');
             }}
           />
           <div className="char-hint">
-            <span>Analyzed privately · never shared publicly</span>
+            <span>
+              <ShieldCheck size={13} style={{ verticalAlign: '-2px', marginRight: 4 }} />
+              Runs locally in your browser · text never leaves your device for AI inference
+            </span>
             <span>{text.length}/1000</span>
           </div>
         </div>
 
+        {/* Model Download / Analysis Progress Indicator */}
+        {analyzing && (
+          <div className="ai-progress-box rise" role="status" aria-live="polite">
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: '0.35rem' }}>
+              <span style={{ fontWeight: 600, fontSize: '0.86rem' }}>
+                {isDownloadingModel
+                  ? 'Loading local AI emotion model (first-time browser download, cached afterwards)...'
+                  : 'Analyzing emotional tone locally...'}
+              </span>
+              {typeof modelProgress?.progress === 'number' && isDownloadingModel && (
+                <span className="muted" style={{ fontSize: '0.82rem', fontWeight: 700 }}>
+                  {modelProgress.progress}%
+                </span>
+              )}
+            </div>
+            <div className="track" style={{ height: 7 }}>
+              <i
+                style={{
+                  width:
+                    typeof modelProgress?.progress === 'number' && isDownloadingModel
+                      ? `${Math.max(8, modelProgress.progress)}%`
+                      : '100%',
+                  background: 'var(--sage-deep)',
+                  opacity: isDownloadingModel ? 1 : 0.65,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
         {error && (
-          <div className="auth-alert" role="alert">
-            {error}
+          <div className="auth-alert row" style={{ justifyContent: 'space-between' }} role="alert">
+            <span style={{ flex: '1 1 14rem' }}>{error}</span>
+            <button
+              type="button"
+              className="btn ghost sm"
+              disabled={analyzing || !text.trim()}
+              onClick={runAnalysis}
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+              Retry
+            </button>
           </div>
         )}
 
@@ -137,7 +193,7 @@ export default function EmotionAnalyzer({
             {analyzing ? (
               <>
                 <Loader2 size={16} className="spin" aria-hidden="true" />
-                Analyzing emotion...
+                {isDownloadingModel ? 'Loading AI model...' : 'Analyzing locally...'}
               </>
             ) : (
               <>
@@ -167,16 +223,22 @@ export default function EmotionAnalyzer({
 
       {result && rec && (
         <div className={`ai-result-grid rise ${result.emotion}`} aria-live="polite">
-          {/* Left: Detected Emotion + 7-Emotion Confidence Scores */}
+          {/* Left: Detected Emotion Estimate + 7-Emotion Confidence Scores */}
           <div className="ai-result-panel">
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: '0.5rem' }}>
               <span className="tag core" style={{ fontSize: '0.94rem', padding: '0.24rem 0.85rem' }}>
-                Detected: {result.label}
+                AI Estimate: {result.label}
               </span>
               <span className="pill-badge" style={{ fontSize: '0.84rem' }}>
                 {result.confidence}% confidence
               </span>
             </div>
+
+            {result.isUncertain && (
+              <p className="muted" style={{ fontSize: '0.84rem', margin: '0.25rem 0 0.55rem' }}>
+                Confidence is modest — your reflection may carry a mix of emotions.
+              </p>
+            )}
 
             <div className="ai-scores-list" aria-label="Emotion confidence breakdown">
               {result.scores.map((item) => (
@@ -200,35 +262,40 @@ export default function EmotionAnalyzer({
             </p>
           </div>
 
-          {/* Right: Emotional Explanation + Learning Recommendations + Save to Mood Chart */}
+          {/* Right: Explanation + Personalized Suggestions + Recommended Activity + Save */}
           <div className="ai-result-panel stack-sm">
             <div>
               <h3 style={{ fontSize: '1.1rem', marginBottom: '0.25rem' }}>
                 What {result.label} Often Signals
               </h3>
-              <p style={{ fontSize: '0.9rem', margin: '0 0 0.45rem' }}>
-                {rec.explanation}
-              </p>
+              <p style={{ fontSize: '0.9rem', margin: '0 0 0.45rem' }}>{rec.explanation}</p>
               <p className="muted" style={{ fontSize: '0.86rem', margin: 0 }}>
                 {rec.lessonReason}
               </p>
             </div>
 
-            <ul className="ai-strategies">
-              {rec.strategies.map((tip, i) => (
-                <li key={i}>{tip}</li>
-              ))}
-            </ul>
+            <div>
+              <span className="muted" style={{ fontSize: '0.76rem', fontWeight: 700 }}>
+                PERSONALIZED SUGGESTIONS
+              </span>
+              <ul className="ai-strategies">
+                {rec.strategies.map((tip, i) => (
+                  <li key={i}>{tip}</li>
+                ))}
+              </ul>
+            </div>
 
             <div className="ai-lesson-link-box">
-              <div style={{ minWidth: 0, flex: '1 1 11rem' }}>
+              <div style={{ minWidth: 0, flex: '1 1 13rem' }}>
                 <span className="muted" style={{ fontSize: '0.76rem', fontWeight: 700 }}>
-                  CONNECTED LESSON &amp; QUIZ
+                  RECOMMENDED ACTIVITY · {rec.lessonTitle.toUpperCase()}
                 </span>
                 <div style={{ fontWeight: 700, fontSize: '0.94rem' }}>
-                  {rec.lessonTitle}
-                  {isRecLessonDone ? ' · Completed' : ''}
+                  {rec.recommendedActivity}
                 </div>
+                <p className="muted" style={{ fontSize: '0.82rem', margin: '0.2rem 0 0' }}>
+                  {rec.activityDescription}
+                </p>
               </div>
               <button
                 type="button"
